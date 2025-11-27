@@ -1,26 +1,43 @@
 package com.example.volumemodes;
 
+import android.Manifest;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.util.Log;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
 
 public class MainActivity extends AppCompatActivity {
 
-    Button btnCollege, btnHome, btnOutdoor;
-    TextView modeText;
+    private static final String TAG = "MainActivity";
 
-    AudioManager audioManager;
-    NotificationManager notificationManager;
+    // BSSID detection (NOT SSID – works on Realme/Oppo)
+    public static final String HOME_BSSID = "78:32:1b:39:18:23";
+    public static final String COLLEGE_BSSID = "94:bf:c4:3d:1a:1c";
+
+    TextView modeText;
+    Button btnHome, btnCollege, btnOutdoor;
+
+    boolean notifGranted = false;
+    boolean coarseGranted = false;
+    boolean fineGranted = false;
+
+    ActivityResultLauncher<String> notifLauncher;
+    ActivityResultLauncher<String> coarseLauncher;
+    ActivityResultLauncher<String> fineLauncher;
 
     public static MainActivity instance;
 
@@ -31,120 +48,97 @@ public class MainActivity extends AppCompatActivity {
 
         instance = this;
 
-        btnCollege     = findViewById(R.id.btnCollege);
-        btnHome        = findViewById(R.id.btnHome);
-        btnOutdoor     = findViewById(R.id.btnOutdoor);
-        modeText       = findViewById(R.id.modeText);
+        modeText = findViewById(R.id.modeText);
+        btnHome = findViewById(R.id.btnHome);
+        btnCollege = findViewById(R.id.btnCollege);
+        btnOutdoor = findViewById(R.id.btnOutdoor);
 
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        initLaunchers();
+        requestPermissions();
 
-        checkDndPermission();
+        btnHome.setOnClickListener(v -> {
+            ModeHelper.setHomeMode(this);
+            updateModeText("HOME (manual)");
+        });
 
+        btnCollege.setOnClickListener(v -> {
+            ModeHelper.setCollegeMode(this);
+            updateModeText("COLLEGE (manual)");
+        });
+
+        btnOutdoor.setOnClickListener(v -> {
+            ModeHelper.setOutdoorMode(this);
+            updateModeText("OUTDOOR (manual)");
+        });
+    }
+
+    private void initLaunchers() {
+
+        notifLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    notifGranted = granted;
+                    maybeStartService();
+                });
+
+        coarseLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    coarseGranted = granted;
+                    maybeStartService();
+                });
+
+        fineLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    fineGranted = granted;
+                    maybeStartService();
+                });
+    }
+
+    private void requestPermissions() {
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+        else notifGranted = true;
+
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+            coarseLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION);
+        } else coarseGranted = true;
+
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+            fineLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION);
+        } else fineGranted = true;
+
+        // Brightness + DND
         if (!Settings.System.canWrite(this)) {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
-            intent.setData(Uri.parse("package:" + getPackageName()));
-            startActivity(intent);
+            Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
         }
 
-        // Manual buttons
-        btnCollege.setOnClickListener(v -> setCollegeMode());
-        btnHome.setOnClickListener(v -> setHomeMode());
-        btnOutdoor.setOnClickListener(v -> setOutdoorMode());
-
-        // Dynamic WiFi receiver
-        WifiReceiver dynReceiver = new WifiReceiver();
-        IntentFilter filter = new IntentFilter();
-        filter.addAction("android.net.conn.CONNECTIVITY_CHANGE");
-        registerReceiver(dynReceiver, filter);
-    }
-
-    // Auto mode callbacks
-    public void autoHome()     { setHomeMode(); }
-    public void autoCollege()  { setCollegeMode(); }
-    public void autoOutdoor()  { setOutdoorMode(); }
-
-    // MODE FUNCTIONS
-    // ==========================
-// MODE FUNCTIONS (UPDATED)
-// ==========================
-
-    private void setCollegeMode() {
-        enableDND();
-        setManualBrightness(40);
-
-        audioManager.setRingerMode(AudioManager.RINGER_MODE_SILENT);
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0);
-
-        modeText.setText("Current Mode: COLLEGE (Silent)");
-        Toast.makeText(this, "College Mode Activated", Toast.LENGTH_SHORT).show();
-    }
-
-    private void setHomeMode() {
-        disableDND();
-        setManualBrightness(60);
-
-        audioManager.setRingerMode(AudioManager.RINGER_MODE_NORMAL);
-
-        int midVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 2;
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, midVol, 0);
-
-        modeText.setText("Current Mode: HOME");
-        Toast.makeText(this, "Home Mode Activated", Toast.LENGTH_SHORT).show();
-    }
-
-    private void setOutdoorMode() {
-        disableDND();
-        enableAutoBrightness();
-
-        audioManager.setRingerMode(AudioManager.RINGER_MODE_VIBRATE);
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0);
-
-        modeText.setText("Current Mode: OUTDOOR");
-        Toast.makeText(this, "Outdoor Mode Activated", Toast.LENGTH_SHORT).show();
-    }
-
-
-
-    // Brightness utilities
-    private void setManualBrightness(int value) {
-        if (Settings.System.canWrite(this)) {
-            Settings.System.putInt(getContentResolver(),
-                    Settings.System.SCREEN_BRIGHTNESS_MODE,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
-
-            Settings.System.putInt(getContentResolver(),
-                    Settings.System.SCREEN_BRIGHTNESS, value);
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (!nm.isNotificationPolicyAccessGranted()) {
+            startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
         }
     }
 
-    private void enableAutoBrightness() {
-        if (Settings.System.canWrite(this)) {
-            Settings.System.putInt(getContentResolver(),
-                    Settings.System.SCREEN_BRIGHTNESS_MODE,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC);
+    private void maybeStartService() {
+        if (!notifGranted) return;
+        if (!coarseGranted) return;
+        if (!fineGranted) return;
+
+        try {
+            Intent svc = new Intent(this, AutoModeService.class);
+            startForegroundService(svc);
+        } catch (Exception e) {
+            Toast.makeText(this, "FGS failed: " + e, Toast.LENGTH_LONG).show();
         }
     }
 
-    // DND helpers
-    private void enableDND() {
-        if (notificationManager.isNotificationPolicyAccessGranted()) {
-            notificationManager.setInterruptionFilter(
-                    NotificationManager.INTERRUPTION_FILTER_NONE);
-        }
-    }
-
-    private void disableDND() {
-        if (notificationManager.isNotificationPolicyAccessGranted()) {
-            notificationManager.setInterruptionFilter(
-                    NotificationManager.INTERRUPTION_FILTER_ALL);
-        }
-    }
-
-    private void checkDndPermission() {
-        if (!notificationManager.isNotificationPolicyAccessGranted()) {
-            Intent intent = new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
-            startActivity(intent);
-        }
+    public void updateModeText(String m) {
+        runOnUiThread(() -> modeText.setText("Current Mode: " + m));
     }
 }
